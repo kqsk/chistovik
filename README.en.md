@@ -47,6 +47,8 @@ The key is stored in **Windows Credential Manager**, never in files. Ollama on t
 
 Select text (or just put the caret in a field — then the whole field is processed) and press the shortcut. Command shortcuts and the undo shortcut can be changed in Settings.
 
+**Launching from other programs.** `chistovik.exe --palette` opens the palette in the running Chistovik for the window that was in front (same as a tray click). Handy for plugins and scripts; no hotkey needed.
+
 **Your own prompt.** On the Prompts tab click "+ New". Write `{{text}}` where the selected text should go; without it the text is added at the end.
 
 ## Privacy

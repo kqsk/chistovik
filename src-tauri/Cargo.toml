@@ -1,6 +1,6 @@
 [package]
 name = "chistovik"
-version = "0.1.0"
+version = "0.1.1"
 description = "Чистовик"
 edition = "2021"
 license = "MIT"
@@ -30,7 +30,6 @@ futures-util = "0.3"
 thiserror = "2"
 windows-native-keyring-store = "1"
 tauri-plugin-dialog = "2"
-tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 

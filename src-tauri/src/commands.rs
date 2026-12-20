@@ -64,7 +64,9 @@ pub fn window_nudge(window: tauri::WebviewWindow, dx: f64, end: bool) {
     let mut base = NUDGE_BASE.lock().unwrap_or_else(|p| p.into_inner());
     let label = window.label().to_string();
     if base.as_ref().is_none_or(|(l, _)| *l != label) {
-        let Ok(pos) = window.outer_position() else { return };
+        let Ok(pos) = window.outer_position() else {
+            return;
+        };
         *base = Some((label, pos));
     }
     if let Some((_, start)) = base.as_ref() {
@@ -322,29 +324,22 @@ pub fn overlay_open_settings(app: AppHandle) {
 #[tauri::command]
 pub fn overlay_enable_autostart(app: AppHandle) -> Result<(), String> {
     overlay::dismiss(&app);
-    set_autostart(&app, true)
+    set_autostart(true)
 }
 
-fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let al = app.autolaunch();
-    let r = if enabled { al.enable() } else { al.disable() };
-    r.map_err(|e| {
-        tracing::warn!("autostart change failed: {e}");
-        e.to_string()
-    })
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    crate::autostart::set(enabled).inspect_err(|e| tracing::warn!("autostart change failed: {e}"))
 }
 
 /// APP-04: HKCU Run entry with `--hidden`.
 #[tauri::command]
-pub fn autostart_get(app: AppHandle) -> bool {
-    use tauri_plugin_autostart::ManagerExt;
-    app.autolaunch().is_enabled().unwrap_or(false)
+pub fn autostart_get() -> bool {
+    crate::autostart::is_enabled()
 }
 
 #[tauri::command]
-pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<(), String> {
-    set_autostart(&app, enabled)
+pub fn autostart_set(enabled: bool) -> Result<(), String> {
+    set_autostart(enabled)
 }
 
 #[tauri::command]

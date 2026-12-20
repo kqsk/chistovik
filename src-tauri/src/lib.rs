@@ -1,4 +1,5 @@
 mod app_windows;
+mod autostart;
 mod bg_insert;
 mod capture;
 mod clipboard_guard;
@@ -32,6 +33,9 @@ use tauri::{Manager, WindowEvent};
 /// Autostart launches with this: tray icon only, no windows.
 const HIDDEN_ARG: &str = "--hidden";
 
+/// A second launch with this opens the palette in the running instance instead of settings.
+const PALETTE_ARG: &str = "--palette";
+
 /// Log file next to the settings (%LOCALAPPDATA%\app.chistovik\logs). The log never contains
 /// user text or keys (project rule), so it can be sent with a bug report. The previous run is
 /// kept as `.old`; a file over 1 MB is not reused.
@@ -48,8 +52,7 @@ fn log_file() -> Option<std::fs::File> {
 
 /// Opened in `setup`, i.e. only by the instance that actually runs: a duplicate launch exits
 /// inside the single-instance plugin before that and must not rotate the running app's log.
-static LOG_FILE: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> =
-    std::sync::OnceLock::new();
+static LOG_FILE: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
 
 pub fn run() {
     use tracing_subscriber::fmt::writer::MakeWriterExt;
@@ -65,25 +68,27 @@ pub fn run() {
 
     tauri::Builder::default()
         // Must be registered first.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tracing::info!("second instance: opening settings");
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Never build a window on this stack. The duplicate's WM_COPYDATA can arrive while
             // our own setup is still creating webviews (message pump inside WebView2 init);
             // a nested WebviewWindowBuilder::build() there deadlocks the main thread, and the
             // duplicate hangs too (it waits in SendMessage). A worker thread hands the build
             // to the event loop instead and lets the callback return at once.
             let h = app.clone();
-            std::thread::spawn(move || app_windows::open_settings(&h));
+            if args.iter().any(|a| a == PALETTE_ARG) {
+                // `chistovik.exe --palette`: same as a tray click, for other programs
+                // (Obsidian plugin, scripts). The target is the window that was in front.
+                tracing::info!("second instance: opening palette");
+                std::thread::spawn(move || hotkey::open_palette_from_tray(&h));
+            } else {
+                tracing::info!("second instance: opening settings");
+                std::thread::spawn(move || app_windows::open_settings(&h));
+            }
         }))
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .args([HIDDEN_ARG])
-                .build(),
-        )
         .manage(state::AppState::default())
         .manage(history::Db::default())
         .manage(updater::UpdateState::default())
@@ -198,8 +203,7 @@ pub fn run() {
 
 /// APP-04: once, on the first normal start, offer «Запускать вместе с Windows?».
 fn offer_autostart(app: &tauri::AppHandle) {
-    use tauri_plugin_autostart::ManagerExt;
-    if settings::load(app).autostart_offered || app.autolaunch().is_enabled().unwrap_or(false) {
+    if settings::load(app).autostart_offered || autostart::is_enabled() {
         return;
     }
     let _ = settings::save_value(app, "autostart_offered", true);

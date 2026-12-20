@@ -95,7 +95,17 @@ pub fn capture_text(t: &TargetSnapshot) -> Result<Captured, CaptureError> {
         return Err(CaptureError::Unsupported);
     }
     let mut editable_no_text = false;
-    match run_uia_with_timeout(focused_text::read_focused, Duration::from_millis(300)) {
+    let mut uia = run_uia_with_timeout(focused_text::read_focused, Duration::from_millis(300));
+    // Chromium/Electron build their accessibility tree lazily on the first UIA request, so the
+    // first read after app start sees an empty document. Re-ask briefly before giving up.
+    for _ in 0..3 {
+        if !matches!(uia, Ok(Err(UiaError::Empty | UiaError::NotEditable))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        uia = run_uia_with_timeout(focused_text::read_focused, Duration::from_millis(300));
+    }
+    match uia {
         Ok(Err(UiaError::Password)) => {
             tracing::info!("capture: password field refused");
             return Err(CaptureError::PasswordField);

@@ -8,7 +8,7 @@ mod tx_state;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -34,7 +34,7 @@ struct Open;
 
 impl Open {
     fn new() -> Result<Self, String> {
-        for _ in 0..10 {
+        for _ in 0..30 {
             if unsafe { OpenClipboard(None) }.is_ok() {
                 return Ok(Open);
             }
@@ -95,7 +95,15 @@ unsafe fn set_global(format: u32, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
-fn write_text_inner(s: &str, record_seq: bool) -> Result<(), String> {
+/// Sets a zero DWORD under a clipboard marker format (all the history / cloud opt-outs).
+unsafe fn set_marker(name: PCWSTR) {
+    let format = RegisterClipboardFormatW(name);
+    if format != 0 {
+        let _ = set_global(format, &0u32.to_le_bytes());
+    }
+}
+
+fn write_text_inner(s: &str, record_seq: bool, temporary: bool) -> Result<(), String> {
     {
         let _c = Open::new()?;
         unsafe {
@@ -106,15 +114,11 @@ fn write_text_inner(s: &str, record_seq: bool) -> Result<(), String> {
                 .flat_map(|u| u.to_le_bytes())
                 .collect();
             set_global(CF_UNICODETEXT, &bytes)?;
-            let zero = 0u32.to_le_bytes();
-            for name in [
-                w!("ExcludeClipboardContentFromMonitorProcessing"),
-                w!("CanIncludeInClipboardHistory"),
-            ] {
-                let fmt = RegisterClipboardFormatW(name);
-                if fmt != 0 {
-                    let _ = set_global(fmt, &zero);
-                }
+            if temporary {
+                set_marker(w!("ExcludeClipboardContentFromMonitorProcessing"));
+                set_marker(w!("CanIncludeInClipboardHistory"));
+            } else {
+                set_marker(w!("CanUploadToCloudClipboard"));
             }
         }
     }
@@ -124,15 +128,16 @@ fn write_text_inner(s: &str, record_seq: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Publishes text excluded from Win+V history and cloud sync.
+/// Publishes temporary text excluded from clipboard monitors and Win+V history.
 pub fn write_text(s: &str) -> Result<(), String> {
-    write_text_inner(s, true)
+    write_text_inner(s, true, true)
 }
 
-/// Like `write_text`, but remembers the clipboard version so a later "Paste there" can tell
-/// whether the result is still what is on the clipboard.
+/// Publishes text the user is told to paste: visible in Win+V, not uploaded to the cloud
+/// clipboard. Remembers the clipboard version so a later "Paste there" can tell whether the
+/// result is still what is on the clipboard.
 pub fn write_result(s: &str) -> Result<(), String> {
-    write_text_inner(s, true)?;
+    write_text_inner(s, true, false)?;
     RESULT_SEQ.store(sequence_number(), Ordering::SeqCst);
     Ok(())
 }
@@ -229,6 +234,12 @@ pub(crate) unsafe fn write_formats(snap: &Snapshot) {
     let _ = EmptyClipboard();
     for saved in &snap.formats {
         let _ = set_global(saved.format, &saved.data);
+    }
+    // A restore must not add a duplicate entry to Win+V.
+    let history = w!("CanIncludeInClipboardHistory");
+    let format = RegisterClipboardFormatW(history);
+    if !snap.formats.is_empty() && !snap.formats.iter().any(|f| f.format == format) {
+        set_marker(history);
     }
 }
 
@@ -365,10 +376,10 @@ mod tests {
     #[ignore = "uses the real Windows clipboard"]
     fn restore_does_not_clobber_foreign_change() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        write_text_inner("original", false).unwrap();
+        write_text_inner("original", false, true).unwrap();
         let guard = ClipboardGuard::snapshot().unwrap();
         write_text("tmp").unwrap();
-        write_text_inner("other", false).unwrap(); // someone else copies
+        write_text_inner("other", false, true).unwrap(); // someone else copies
         guard.restore();
         assert_eq!(read_text().as_deref(), Some("other"));
         clear().unwrap();

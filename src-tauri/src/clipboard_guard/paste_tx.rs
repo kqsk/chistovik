@@ -10,11 +10,11 @@
 //!
 //! Threading: clipboard ownership and delayed rendering need a message pump, so the transaction
 //! lives on a dedicated worker thread. The caller only sends the paste chord once the worker has
-//! published, then returns; wait and guarded restore finish on the worker.
+//! published, then waits for the first read; quiet wait and guarded restore finish on the worker.
 
 use std::sync::{mpsc::Sender, Arc, Mutex, Once};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 use windows::core::{w, PCWSTR};
@@ -43,6 +43,8 @@ const CLASS_NAME: PCWSTR = w!("ChistovikPasteTxWindow");
 const TIMER_ID: usize = 1;
 const TIMER_INTERVAL_MS: u32 = 25;
 const CF_UNICODETEXT: u32 = 13;
+/// How long the target has to read the clipboard before the paste counts as failed.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct WinTxShared {
     state: Mutex<TxState>,
@@ -416,6 +418,8 @@ pub(crate) enum RunError {
     /// The target lost the foreground between the check and the chord; nothing was sent and
     /// the user's clipboard is being restored.
     FocusLost,
+    /// Published, but the chord could not be sent or nobody read the clipboard.
+    NotPasted(String),
 }
 
 /// Runs one paste transaction into `target`, re-checking that it is still in front right
@@ -465,7 +469,25 @@ pub(crate) fn run(text: &str, target: &TargetSnapshot) -> Result<(), RunError> {
             // Keep the transaction alive: the worker restores after the short timeout.
             shared.state.lock().unwrap().injection_failed = true;
             warn!("paste_tx: failed to send paste chord: {e}");
+            return Err(RunError::NotPasted(e));
         }
     }
-    Ok(())
+
+    let start = Instant::now();
+    loop {
+        // Any receipt counts, even one from before the chord: once rendered, Windows sends no
+        // second WM_RENDERFORMAT, so the target's own read would be invisible.
+        let settled = {
+            let st = shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            !st.receipts.is_empty() || st.ownership_lost
+        };
+        if settled {
+            return Ok(());
+        }
+        if start.elapsed() >= READ_TIMEOUT {
+            warn!("paste_tx: clipboard not read after the chord");
+            return Err(RunError::NotPasted("clipboard was not read".to_string()));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }

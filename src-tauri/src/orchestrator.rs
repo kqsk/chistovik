@@ -113,7 +113,7 @@ pub async fn produce<T: TextIo>(
 }
 
 /// Puts `final_text` in place of the captured text: read-only and changed-selection checks,
-/// paste, background insert, clipboard fallback.
+/// paste, background insert (focus lost only), clipboard fallback for any paste error.
 pub fn deliver<T: TextIo>(io: &T, job: &Job, final_text: &str) -> Result<(), JobError> {
     let original = job.captured.as_ref().map(|c| c.text.as_str()).unwrap_or("");
     if job.captured.as_ref().is_some_and(|c| !c.editable) {
@@ -136,20 +136,20 @@ pub fn deliver<T: TextIo>(io: &T, job: &Job, final_text: &str) -> Result<(), Job
     }
     match io.paste(final_text, &job.target) {
         Ok(()) => Ok(()),
-        Err(PasteError::FocusLost) => {
+        Err(e) => {
             // bg insert only knows a selection range; a whole-field capture goes to the toast.
             let is_selection = job.captured.as_ref().is_some_and(|c| c.is_selection);
-            if let Some(bg) = job.bg.as_ref().filter(|_| is_selection) {
+            let lost = matches!(e, PasteError::FocusLost);
+            if let Some(bg) = job.bg.as_ref().filter(|_| lost && is_selection) {
                 if io.bg_insert(final_text, bg, original) {
                     return Ok(());
                 }
             }
             match io.copy_result(final_text) {
                 Ok(()) => Err(JobError::ResultCopied),
-                Err(_) => Err(JobError::Paste(PasteError::FocusLost)),
+                Err(_) => Err(JobError::Paste(e)),
             }
         }
-        Err(e) => Err(JobError::Paste(e)),
     }
 }
 
@@ -253,7 +253,7 @@ impl TextIo for WinTextIo {
                     tracing::info!("selection guard: classic inconclusive, trying uia");
                     capture::uia_selection_intact(c)
                 } else {
-                    classic_ok
+                    classic_ok || capture::copy_matches(&c.text)
                 }
             }
             None => capture::uia_selection_intact(c),
@@ -571,7 +571,7 @@ mod tests {
         capture: Result<String, CaptureError>,
         captures: std::sync::atomic::AtomicUsize,
         pasted: Mutex<Option<String>>,
-        paste_err_focus: bool,
+        paste_err: Option<fn() -> PasteError>,
         copied: Mutex<Option<String>>,
         bg_ok: bool,
         bg_inserted: Mutex<Option<String>>,
@@ -591,8 +591,8 @@ mod tests {
             })
         }
         fn paste(&self, text: &str, _t: &TargetSnapshot) -> Result<(), PasteError> {
-            if self.paste_err_focus {
-                return Err(PasteError::FocusLost);
+            if let Some(err) = self.paste_err {
+                return Err(err());
             }
             *self.pasted.lock().unwrap() = Some(text.to_string());
             Ok(())
@@ -660,7 +660,7 @@ mod tests {
             capture: Ok("превет мир".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -692,7 +692,7 @@ mod tests {
             capture: Err(CaptureError::Empty),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -717,7 +717,7 @@ mod tests {
             capture: Ok("превет".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -765,7 +765,7 @@ mod tests {
             capture: Ok("превет".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: true,
+            paste_err: Some(|| PasteError::FocusLost),
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -776,6 +776,33 @@ mod tests {
         let r = run_pipeline(&io, &mut j, params(&url), CancellationToken::new()).await;
         assert!(matches!(r, Err(JobError::ResultCopied)));
         assert!(io.pasted.lock().unwrap().is_none());
+        assert_eq!(io.copied.lock().unwrap().as_deref(), Some("привет"));
+    }
+
+    #[tokio::test]
+    async fn failed_paste_copies_result_to_clipboard() {
+        let (url, _h) = serve(vec![
+            ok_head(),
+            chunk("привет"),
+            Step::Write(b"data: [DONE]\n\n".to_vec()),
+        ])
+        .await;
+        let io = FakeIo {
+            capture: Ok("превет".into()),
+            captures: Default::default(),
+            pasted: Mutex::new(None),
+            paste_err: Some(|| PasteError::Input("not pasted".into())),
+            copied: Mutex::new(None),
+            bg_ok: true,
+            bg_inserted: Mutex::new(None),
+            selection_intact: true,
+            read_only: false,
+        };
+        let mut j = job();
+        j.bg = Some(bg());
+        let r = run_pipeline(&io, &mut j, params(&url), CancellationToken::new()).await;
+        assert!(matches!(r, Err(JobError::ResultCopied)));
+        assert!(io.bg_inserted.lock().unwrap().is_none());
         assert_eq!(io.copied.lock().unwrap().as_deref(), Some("привет"));
     }
 
@@ -814,7 +841,7 @@ mod tests {
             capture: Ok(" превет ".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -865,7 +892,7 @@ mod tests {
             capture: Ok("превет".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -896,7 +923,7 @@ mod tests {
             capture: Ok("превет".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: false,
+            paste_err: None,
             copied: Mutex::new(None),
             bg_ok: false,
             bg_inserted: Mutex::new(None),
@@ -926,7 +953,7 @@ mod tests {
             capture: Ok("превет".into()),
             captures: Default::default(),
             pasted: Mutex::new(None),
-            paste_err_focus: true,
+            paste_err: Some(|| PasteError::FocusLost),
             copied: Mutex::new(None),
             bg_ok,
             bg_inserted: Mutex::new(None),

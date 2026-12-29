@@ -5,10 +5,11 @@ pub(crate) mod focused_text;
 
 use crate::clipboard_guard::{self, ClipboardGuard};
 use crate::input::send_chord;
+use crate::selection_guard::{is_line_copy, same_content, texts_equal};
 use crate::win_focus::{self, TargetSnapshot};
 use focused_text::UiaError;
 use std::time::{Duration, Instant};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_C, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_INSERT};
 
 pub(crate) use focused_text::is_password_hwnd;
 
@@ -85,6 +86,7 @@ fn is_console_class(class: &str) -> bool {
 /// Capture chain, run AFTER focus was restored to the target:
 /// (a) UIA selection / whole field (no clipboard touch); password -> early refusal (CAPT-05);
 /// (b) Ctrl+C when UIA is unavailable; (c) Ctrl+A + Ctrl+C only for known-editable controls.
+/// Where UIA reports no selection, a Ctrl+Insert probe double-checks it.
 /// Only the capture path is logged, never text.
 pub fn capture_text(t: &TargetSnapshot) -> Result<Captured, CaptureError> {
     if !win_focus::is_foreground(t) {
@@ -120,6 +122,19 @@ pub fn capture_text(t: &TargetSnapshot) -> Result<Captured, CaptureError> {
                     editable: r.editable,
                 });
             }
+            // UIA may miss a real selection; never replace the whole field over one.
+            if let Some(text) = probe_copy(Duration::from_millis(200))
+                .ok()
+                .filter(|t| is_user_selection(t))
+            {
+                tracing::info!("capture: path=ctrl_insert, selection unreported by uia");
+                return Ok(Captured {
+                    text,
+                    is_selection: true,
+                    path: CapturePath::CtrlC,
+                    editable: r.editable,
+                });
+            }
             // Whole field: select it so the paste replaces all of it (CAPT-02).
             let selected = matches!(
                 run_uia_with_timeout(focused_text::select_all_focused, Duration::from_millis(300)),
@@ -136,21 +151,33 @@ pub fn capture_text(t: &TargetSnapshot) -> Result<Captured, CaptureError> {
                 editable: true,
             });
         }
-        Ok(Err(UiaError::Empty)) => return Err(CaptureError::Empty),
-        // UIA positively says: not editable and nothing selected. A real Ctrl+C would only
-        // risk side effects (SIGINT, clipboard wipe), so do not fall back.
-        Ok(Err(UiaError::NotEditable)) => return Err(CaptureError::Empty),
+        // UIA sees no text or no selection, but can be wrong: ask the app to copy. Never
+        // Ctrl+A here.
+        Ok(Err(UiaError::Empty | UiaError::NotEditable)) => {
+            return match probe_copy(Duration::from_millis(500)) {
+                Ok(text) if is_user_selection(&text) => {
+                    tracing::info!("capture: path=ctrl_insert");
+                    Ok(Captured {
+                        text,
+                        is_selection: true,
+                        path: CapturePath::CtrlC,
+                        editable: true,
+                    })
+                }
+                Err(CaptureError::Elevated) => Err(CaptureError::Elevated),
+                _ => Err(CaptureError::Empty),
+            };
+        }
         Ok(Err(UiaError::EditableNoText)) => editable_no_text = true,
         _ => tracing::info!("capture: uia unavailable, falling back to clipboard"),
     }
 
     let guard = ClipboardGuard::snapshot().map_err(|_| CaptureError::Unsupported)?;
-    let mut result = copy_selection().map(|t| (t, true));
+    let copy = || copy_selection(VK_C, Duration::from_millis(500));
+    let mut result = copy().map(|t| (t, true));
     if result.is_err() && editable_no_text {
         // Pitfall 4: Ctrl+A only for controls UIA reports as editable.
-        result = select_all_chord()
-            .and_then(|_| copy_selection())
-            .map(|t| (t, false));
+        result = select_all_chord().and_then(|_| copy()).map(|t| (t, false));
     }
     // Always give the user's clipboard back, whatever happened.
     guard.restore();
@@ -181,12 +208,15 @@ pub fn capture_text(t: &TargetSnapshot) -> Result<Captured, CaptureError> {
 /// Ctrl+C / Ctrl+A captures cannot be verified (no readable selection): accepted as-is.
 pub fn uia_selection_intact(c: &Captured) -> bool {
     let text = c.text.clone();
-    let ok = match c.path {
-        CapturePath::UiaSelection => run_uia_with_timeout(
-            move || focused_text::ensure_selection(&text),
-            Duration::from_millis(1500),
-        )
-        .unwrap_or(false),
+    let uia_ok = match c.path {
+        CapturePath::UiaSelection => up_to_3_times(|| {
+            let text = text.clone();
+            run_uia_with_timeout(
+                move || focused_text::ensure_selection(&text),
+                Duration::from_millis(1500),
+            )
+            .unwrap_or(false)
+        }),
         CapturePath::UiaWholeField => {
             // Select the whole field again (as capture did) and compare it with the capture.
             let reselected = matches!(
@@ -194,19 +224,57 @@ pub fn uia_selection_intact(c: &Captured) -> bool {
                 Ok(true)
             ) || select_all_chord().is_ok();
             reselected
-                && run_uia_with_timeout(
-                    move || {
-                        focused_text::current_selection_text()
-                            .is_some_and(|t| crate::selection_guard::texts_equal(&t, &text))
-                    },
-                    Duration::from_millis(500),
-                )
-                .unwrap_or(false)
+                && up_to_3_times(|| {
+                    let text = text.clone();
+                    run_uia_with_timeout(
+                        move || {
+                            focused_text::current_selection_text()
+                                .is_some_and(|t| texts_equal(&t, &text))
+                        },
+                        Duration::from_millis(500),
+                    )
+                    .unwrap_or(false)
+                })
         }
         CapturePath::CtrlC | CapturePath::CtrlA => true,
     };
-    tracing::info!(path = ?c.path, ok, "selection guard: uia");
+    // Chromium's UIA can lag behind a selection that is still there: ask the app to copy.
+    let copy_ok = !uia_ok && copy_matches(&c.text);
+    let ok = uia_ok || copy_ok;
+    let stage = if copy_ok { "copy" } else { "uia" };
+    tracing::info!(path = ?c.path, ok, stage, "selection guard");
     ok
+}
+
+/// Up to three attempts, 100 ms apart.
+fn up_to_3_times(mut check: impl FnMut() -> bool) -> bool {
+    (0..3).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        check()
+    })
+}
+
+/// Does copying from the target right now give the captured text?
+pub fn copy_matches(captured: &str) -> bool {
+    probe_copy(Duration::from_millis(500)).is_ok_and(|copied| {
+        same_content(&copied, captured) && (!is_line_copy(&copied) || is_line_copy(captured))
+    })
+}
+
+/// Copied text that can only come from a real selection.
+fn is_user_selection(copied: &str) -> bool {
+    !copied.trim().is_empty() && !is_line_copy(copied)
+}
+
+/// Copies the selection and gives the user's clipboard back. Ctrl+Insert copies like Ctrl+C
+/// but is not SIGINT in terminals.
+fn probe_copy(timeout: Duration) -> Result<String, CaptureError> {
+    let guard = ClipboardGuard::snapshot().map_err(|_| CaptureError::Unsupported)?;
+    let copied = copy_selection(VK_INSERT, timeout);
+    guard.restore();
+    copied
 }
 
 fn select_all_chord() -> Result<(), CaptureError> {
@@ -222,18 +290,23 @@ fn input_error(e: String) -> CaptureError {
     }
 }
 
-fn copy_selection() -> Result<String, CaptureError> {
+fn copy_selection(key: VIRTUAL_KEY, timeout: Duration) -> Result<String, CaptureError> {
     clipboard_guard::clear().map_err(|_| CaptureError::Unsupported)?;
     let seq = clipboard_guard::sequence_number();
-    send_chord(&[VK_CONTROL], VK_C).map_err(input_error)?;
+    send_chord(&[VK_CONTROL], key).map_err(input_error)?;
     let start = Instant::now();
-    while clipboard_guard::sequence_number() == seq {
-        if start.elapsed() >= Duration::from_millis(150) {
+    loop {
+        // The app may empty the clipboard first and add the text a moment later.
+        if clipboard_guard::sequence_number() != seq {
+            if let Some(text) = clipboard_guard::read_text() {
+                return Ok(text);
+            }
+        }
+        if start.elapsed() >= timeout {
             return Err(CaptureError::Unsupported);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    clipboard_guard::read_text().ok_or(CaptureError::Unsupported)
 }
 
 #[cfg(test)]

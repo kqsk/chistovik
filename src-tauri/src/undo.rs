@@ -94,7 +94,7 @@ pub fn undo_last(app: &AppHandle) {
             tracing::info!("undo: original text restored");
             overlay::show_done(&app);
         } else {
-            let copied = crate::clipboard_guard::write_text(&last.original).is_ok();
+            let copied = crate::clipboard_guard::write_result(&last.original).is_ok();
             tracing::info!(copied, "undo: could not restore in place");
             overlay::show_toast(
                 &app,

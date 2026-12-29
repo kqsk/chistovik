@@ -66,6 +66,25 @@ pub fn texts_equal(a: &str, b: &str) -> bool {
     norm(a).trim() == norm(b).trim()
 }
 
+/// Editors like VS Code copy the whole current line, with its trailing newline, when nothing
+/// is selected.
+pub fn is_line_copy(s: &str) -> bool {
+    s.strip_suffix('\n')
+        .is_some_and(|rest| !rest.contains('\n'))
+}
+
+/// Same visible characters: copy and UIA disagree on whitespace and invisible placeholders.
+/// Nothing visible never matches.
+pub fn same_content(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.chars()
+            .filter(|&c| !c.is_whitespace() && !matches!(c, '\u{FFFC}' | '\u{200B}' | '\u{FEFF}'))
+            .collect()
+    }
+    let a = norm(a);
+    !a.is_empty() && a == norm(b)
+}
+
 /// Slice of UTF-16 units `[start, end)` of `all`, as a string (None when out of bounds).
 pub fn utf16_slice(all: &[u16], start: u32, end: u32) -> Option<String> {
     let (s, e) = (start as usize, end as usize);
@@ -135,6 +154,25 @@ mod tests {
         assert!(texts_equal("a\rb", "a\r\nb"));
         assert!(texts_equal("abc\r\n", "abc"));
         assert!(!texts_equal("abc", "abd"));
+    }
+
+    #[test]
+    fn line_copy_is_one_line_with_newline() {
+        assert!(is_line_copy("let x = 1;\n"));
+        assert!(is_line_copy("let x = 1;\r\n"));
+        assert!(!is_line_copy("let x = 1;"));
+        assert!(!is_line_copy("a\nb\n"));
+        assert!(!is_line_copy(""));
+    }
+
+    #[test]
+    fn same_content_ignores_whitespace_and_placeholders() {
+        assert!(same_content(
+            "a b\r\nc",
+            "\u{FEFF}a\u{A0}b\u{FFFC}\u{200B}c"
+        ));
+        assert!(!same_content("abc", "abd"));
+        assert!(!same_content(" \n", "\u{200B}"));
     }
 
     #[test]

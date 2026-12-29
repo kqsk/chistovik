@@ -3,11 +3,17 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_INSERT,
 };
 
 fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    // Without the flag VK_INSERT is the numpad key.
+    let extended = if vk == VK_INSERT {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -15,9 +21,9 @@ fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
                 wVk: vk,
                 wScan: scan,
                 dwFlags: if up {
-                    KEYEVENTF_KEYUP
+                    KEYEVENTF_KEYUP | extended
                 } else {
-                    KEYBD_EVENT_FLAGS(0)
+                    extended
                 },
                 time: 0,
                 dwExtraInfo: 0,
@@ -99,6 +105,16 @@ mod tests {
             let ki = i.Anonymous.ki;
             (ki.wVk.0, ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0)
         }
+    }
+
+    #[test]
+    fn insert_is_marked_extended() {
+        let v = build_chord_inputs(&[VK_CONTROL], VK_INSERT);
+        let extended: Vec<_> = v
+            .iter()
+            .map(|i| unsafe { i.Anonymous.ki.dwFlags.0 } & KEYEVENTF_EXTENDEDKEY.0 != 0)
+            .collect();
+        assert_eq!(extended, vec![false, true, true, false]);
     }
 
     #[test]

@@ -40,7 +40,7 @@ export const en: Record<StringKey, string> = {
   errFocusLost:
     "Could not return to the original window. The text is unchanged.",
   errFocusLostCopied:
-    "Could not return to the original window. The result is in the clipboard — press “Paste there” or Ctrl+V.",
+    "Could not paste the text. The result is in the clipboard — press “Paste there” or Ctrl+V.",
   errSelectionChanged:
     "The selection changed — the result was copied, paste it with Ctrl+V.",
   errReadOnlyCopied:

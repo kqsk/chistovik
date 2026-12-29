@@ -27,6 +27,7 @@ pub fn paste_text(text: &str, t: &TargetSnapshot) -> Result<(), PasteError> {
     match paste_tx::run(text, t) {
         Ok(()) => Ok(()),
         Err(paste_tx::RunError::FocusLost) => Err(PasteError::FocusLost),
+        Err(paste_tx::RunError::NotPasted(e)) => Err(PasteError::Input(e)),
         Err(paste_tx::RunError::NotPublished(e)) => {
             // Nothing was published: transaction could not start.
             tracing::warn!("paste_tx_fallback: {e}");

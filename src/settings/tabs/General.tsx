@@ -17,6 +17,11 @@ import {
 } from "../../shared/ipc";
 import { S } from "../../shared/strings";
 import { SavedLabel, Segmented, useSavedFlash } from "../ui";
+import {
+  BusyIllustration,
+  ModeIllustration,
+  PaletteIllustration,
+} from "./Illustrations";
 
 const MODES: [ResultMode, string][] = [
   ["immediate", S.modeImmediate],
@@ -114,6 +119,7 @@ export function GeneralTab() {
           onChange={(v) => change({ result_mode: v })}
         />
         <p className="help">{MODE_HELP[g.result_mode]}</p>
+        <ModeIllustration mode={g.result_mode} />
       </section>
       <section className="card">
         <h3 className="card-title">{S.palettePosition}</h3>
@@ -126,6 +132,7 @@ export function GeneralTab() {
         {g.palette_position === "caret" && (
           <p className="help">{S.posCaretHelp}</p>
         )}
+        <PaletteIllustration pos={g.palette_position} />
       </section>
       <section className="card">
         <h3 className="card-title">{S.focusLoss}</h3>
@@ -159,6 +166,7 @@ export function GeneralTab() {
             void busyPositionSet(v).then(flash);
           }}
         />
+        <BusyIllustration pos={busy} />
       </section>
     </div>
   );

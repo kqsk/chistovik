@@ -67,14 +67,10 @@ jobs:
           releaseCommitish: ${{ github.sha }}
           releaseBody: |
             **Что нового**
-            - Надёжнее определяется выделенный текст, в том числе в браузерах и приложениях на Chromium.
-            - Если вставка не удалась, приложение сообщает об этом и оставляет результат в буфере.
-            - Такой результат виден в журнале буфера Win+V.
+            - В «Настройки → Общие» появились небольшие анимации, показывающие, как выглядит каждый вариант: режим результата, положение палитры и положение индикатора занятости.
 
             **What's new**
-            - Selected text is detected more reliably, including in browsers and Chromium-based apps.
-            - If pasting fails, the app says so and leaves the result on the clipboard.
-            - That result is visible in the Win+V clipboard history.
+            - Settings → General now shows small animations of what each option looks like (result mode, palette position, busy indicator position).
 
             **Ранняя версия.** Установка без прав администратора: скачайте `*-setup.exe` и запустите.
             Если Windows покажет «Windows защитила ваш компьютер» — нажмите «Подробнее» → «Выполнить в любом случае».

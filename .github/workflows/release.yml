@@ -44,7 +44,7 @@ jobs:
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          if (-not $env:KEY) { Write-Error "Secret TAURI_SIGNING_PRIVATE_KEY is missing (run scripts/setup-signing.bat)"; exit 1 }
+          if (-not $env:KEY) { Write-Error "Secret TAURI_SIGNING_PRIVATE_KEY is missing"; exit 1 }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -66,6 +66,16 @@ jobs:
           releaseName: Чистовик ${{ env.TAG }}
           releaseCommitish: ${{ github.sha }}
           releaseBody: |
+            **Что нового**
+            - Надёжнее определяется выделенный текст, в том числе в браузерах и приложениях на Chromium.
+            - Если вставка не удалась, приложение сообщает об этом и оставляет результат в буфере.
+            - Такой результат виден в журнале буфера Win+V.
+
+            **What's new**
+            - Selected text is detected more reliably, including in browsers and Chromium-based apps.
+            - If pasting fails, the app says so and leaves the result on the clipboard.
+            - That result is visible in the Win+V clipboard history.
+
             **Ранняя версия.** Установка без прав администратора: скачайте `*-setup.exe` и запустите.
             Если Windows покажет «Windows защитила ваш компьютер» — нажмите «Подробнее» → «Выполнить в любом случае».
 

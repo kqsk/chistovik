@@ -14,7 +14,7 @@
 
 Chistovik ("clean copy" in Russian) is a lightweight Windows 10/11 app that works with text through an AI provider (OpenAI, OpenRouter, DeepSeek, Groq, Ollama or any OpenAI-compatible service). Like the MaxAI or Sider browser extensions, but system-wide.
 
-> ⚠️ **Early version (0.1).** The core works, rough edges are possible. Please report problems in [Issues](../../issues).
+> Early version. Please report problems in [Issues](../../issues).
 
 ## Features
 
